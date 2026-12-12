@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1360" viewBox="0 0 1000 680">
+  <defs>
+    <g id="bed">
+      <rect width="158" height="185" rx="3"/>
+      <rect x="8" y="6" width="65" height="35" rx="7"/>
+      <rect x="85" y="6" width="65" height="35" rx="7"/>
+      <path d="M0 48H158M0 58H158M0 154H158M0 160H158"/>
+      <rect x="-45" width="36" height="38"/><circle cx="-27" cy="19" r="10"/>
+      <rect x="167" width="36" height="38"/><circle cx="185" cy="19" r="10"/>
+    </g>
+    <g id="chair">
+      <rect width="39" height="39" rx="9"/><path d="M1 10Q20 3 38 10"/>
+    </g>
+    <g id="plant">
+      <circle r="21"/>
+      <path d="M0 0Q-36 -6 -21 -21Q-7 -26 0 0Q-9 -35 7 -30Q20 -25 0 0Q20 -28 28 -13Q30 0 0 0Q36 4 23 20Q10 26 0 0Q10 33 -5 31Q-18 31 0 0Q-20 31 -29 12Q-28 -1 0 0Z"/>
+    </g>
+    <g id="door"><path d="M0 0V-70H4V0ZM4 -70A70 70 0 0 1 70 0"/></g>
+    <g id="window" fill="white"><rect x="-6" y="0" width="12" height="126"/><path d="M0 0V126M-6 63H6"/></g>
+    <g id="basin"><rect width="38" height="52" rx="6"/><circle cx="19" cy="26" r="3"/></g>
+  </defs>
+  <rect width="1000" height="680" fill="white"/>
+  <g fill="none" stroke="#282828" stroke-width="1.35" stroke-linejoin="round">
+    <!-- Continuous thresholds keep each room independently paintable. -->
+    <path stroke-width="12" d="M66 62H934V618H66Z"/>
+    <path stroke-width="8" d="M360 67V272M360 342V354H72M360 354V370M360 440V612M642 67V248M642 318V346H928M642 346V364M642 434V612M360 250H466M536 250H642M535 66V250"/>
+    <path d="M360 272V342M360 370V440M642 248V318M642 364V434M466 250H536"/>
+    <use href="#door" transform="translate(360 342) rotate(-90)"/>
+    <use href="#door" transform="translate(360 370) rotate(-90) scale(-1 1)"/>
+    <use href="#door" transform="translate(642 318) rotate(90) scale(-1 1)"/>
+    <use href="#door" transform="translate(642 364) rotate(90)"/>
+    <use href="#door" transform="translate(466 250)"/>
+    <use href="#window" x="66" y="136"/><use href="#window" x="66" y="425"/>
+    <use href="#window" x="934" y="119"/><use href="#window" x="934" y="418"/>
+    <use href="#window" transform="translate(145 62) rotate(-90)"/>
+    <use href="#window" transform="translate(704 62) rotate(-90)"/>
+    <use href="#window" transform="translate(421 618) rotate(-90) scale(1 1.3)"/>
+    <use href="#bed" x="133" y="70"/>
+    <use href="#bed" transform="translate(926 112) rotate(90) scale(.87)"/>
+    <path d="M72 301H276V350M72 306H276M139 306V350M207 306V350M731 342V294H928M731 299H928M797 299V342M863 299V342"/>
+    <use href="#plant" x="107" y="267"/><use href="#plant" x="692" y="109"/>
+    <path d="M414 68V246M414 118H531M646 68H928"/>
+    <use href="#basin" x="371" y="170"/>
+    <rect x="438" y="71" width="89" height="42" rx="18"/>
+    <path d="M364 103H398Q412 124 398 143H364ZM375 103V143"/>
+    <path d="M539 107H638M539 149H638M539 191H638M539 232H638M539 68L638 107L539 149L638 191L539 232"/>
+    <!-- Kitchen and dining -->
+    <path d="M72 411H226V358M125 411V612M72 479H125M72 546H125M148 358V411"/>
+    <rect x="80" y="365" width="60" height="38" rx="4"/><path d="M110 365V403"/>
+    <circle cx="99" cy="434" r="13"/><circle cx="99" cy="463" r="10"/>
+    <rect x="206" y="445" width="83" height="139" rx="12"/>
+    <use href="#chair" transform="translate(166 501) rotate(-90)"/>
+    <use href="#chair" transform="translate(166 566) rotate(-90)"/>
+    <use href="#chair" transform="translate(329 462) rotate(90)"/>
+    <use href="#chair" transform="translate(329 527) rotate(90)"/>
+    <circle cx="248" cy="514" r="14"/><circle cx="248" cy="514" r="10"/>
+    <!-- Lounge and study -->
+    <rect x="402" y="352" width="201" height="197" rx="2"/>
+    <rect x="408" y="358" width="189" height="185" rx="2"/>
+    <rect x="375" y="353" width="74" height="212" rx="9" fill="white"/>
+    <path d="M393 354V564M393 369H449M393 428H449M393 489H449M393 549H449"/>
+    <circle cx="519" cy="447" r="38"/><circle cx="551" cy="486" r="21" fill="white"/>
+    <rect x="610" y="389" width="28" height="144"/><rect x="617" y="403" width="6" height="116"/>
+    <use href="#plant" x="600" y="574"/>
+    <path d="M650 551H924V612M650 551V612M705 551V612M866 551V612M705 603H866"/>
+    <rect x="744" y="575" width="86" height="13" rx="3"/><use href="#chair" transform="translate(807 549) rotate(180)"/>
+    <use href="#plant" x="887" y="393"/>
+    <path stroke-width=".8" d="M66 49V25M360 49V25M642 49V25M934 49V25M55 35H945M55 62H30M55 354H30M55 618H30M41 52V628"/>
+    <path stroke-width="2" d="M61 40L71 30M355 40L365 30M637 40L647 30M929 40L939 30M36 67L46 57M36 359L46 349M36 623L46 613"/>
+    <path d="M66 650H216M66 645V655M116 645V655M166 645V655M216 645V655M912 657L920 633L928 657L920 651Z"/>
+  </g>
+</svg>

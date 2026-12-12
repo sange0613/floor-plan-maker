@@ -19,7 +19,6 @@ export default function FillColorInput({ color, onChange }) {
   }
   return <div>
     <div className="current-color-row">
-      <span>当前颜色</span>
       <div className="current-color-control compact">
         <input type="color" value={color} onChange={(event) => { onChange(event.target.value.toUpperCase()); setError(false) }} aria-label="自定义填充颜色" />
         <input value={editing ? draft : color} spellCheck={false} maxLength={7}
@@ -30,7 +29,7 @@ export default function FillColorInput({ color, onChange }) {
       </div>
     </div>
     <p id="fill-color-help" className={`canvas-help ${error ? 'color-input-error' : ''}`}>
-      {error ? '请输入 3 位或 6 位颜色代码，例如 #ABC 或 #AABBCC；已保留原颜色。' : '选色后自动启用油漆桶；点击围合内部填色，再点可换色。'}
+      {error ? '请输入 3 位或 6 位颜色代码，例如 #ABC 或 #AABBCC。' : ''}
     </p>
   </div>
 }

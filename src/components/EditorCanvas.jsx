@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { analyzeRegions, countClosedRegions, createLineMask, findClosedRegion, hexToRgb } from '../lib/canvasEngine'
 import { createMaterialState, cloneMaterialState, paintRegion, editMaterial, deleteMaterial, materialName, normalizeMaterial, encodeAssignments, decodeAssignments, migrateLegacyFill, transformMaterials, materialBasePixels, setColorShadows } from '../lib/materials'
 import { renderMaterialFill } from '../lib/materialPatterns'
@@ -42,7 +43,7 @@ const distributeByFactor = (range, slices, factor, addUp) => {
 const EditorCanvas = forwardRef(function EditorCanvas(
   {
     source, tool, fillColor, activeMaterial, onMaterialStateChange = () => {}, onSelectionChange = () => {}, busy, lineColor, lineOpacity, linePosition = 'top', sensitivity, gapSize, hoverPreview, background, backgroundOpacity,
-    fillLayerOpacities, fillLayerVisibility, fillLayerShadows, zoom, cropRequest, onRegions, onLayersChange, onMessage,
+    fillLayerOpacities, fillLayerVisibility, fillLayerShadows, zoom, cropRequest, cropBarRef, onRegions, onLayersChange, onMessage,
     onBusy, onCanvasSize, onCropApplied, onCropCancel, onHistoryChange, onRoutesChange, onRouteSelect, snapRoute,
   },
   ref,
@@ -976,12 +977,13 @@ const EditorCanvas = forwardRef(function EditorCanvas(
           <i className="crop-handle sw" /><i className="crop-handle se" />
         </div>
       ) : null}
-      {tool === 'crop' ? (
+      {tool === 'crop' && cropBarRef.current ? createPortal(
         <div className="crop-actions">
           <span>{cropSelection ? `${cropSelection.width} × ${cropSelection.height} px` : '拖动选择裁剪范围'}</span>
           <button type="button" onClick={cancelCrop}>取消</button>
           <button className="apply" type="button" onClick={applyCrop}>应用裁剪</button>
-        </div>
+        </div>,
+        cropBarRef.current
       ) : null}
     </div>
   )

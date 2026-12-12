@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ChevronLeft, ChevronRight, Crop, Download, Eye, EyeOff, FileText, FolderOpen, History as HistoryIcon,
+  Pencil, Route, Maximize, ChevronLeft, ChevronRight, Crop, Download, Eye, EyeOff, FileText, FolderOpen, History as HistoryIcon,
   LocateFixed, MousePointer2, PaintBucket, Redo2, RotateCcw, RotateCw, Save, ScanLine, Trash2,
   Undo2, Upload, ZoomIn, ZoomOut, Layers, Settings2, X, SlidersHorizontal, MoreHorizontal,
 } from 'lucide-react'
@@ -66,7 +66,7 @@ export default function App() {
   const [editingBrand, setEditingBrand] = useState(false)
   const [brandDraft, setBrandDraft] = useState('')
   const [source, setSource] = useState(null)
-  const [documentName, setDocumentName] = useState('花卉线稿_01.png')
+  const [documentName, setDocumentName] = useState('住宅平面图 · 示例')
   const [tool, setTool] = useState('bucket')
   const movingRoute = tool === 'route-move'
   const routeToolActive = tool === 'route' || movingRoute
@@ -95,9 +95,10 @@ export default function App() {
   const [backgroundName, setBackgroundName] = useState('')
   const [backgroundOpacity, setBackgroundOpacity] = useState(100)
   const [fillLayers, setFillLayers] = useState([])
-  const [message, setMessage] = useState('正在识别线稿…')
+  const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(true)
   const [zoom, setZoom] = useState(100)
+  const [autoFit, setAutoFit] = useState(true)
   const [pdfDocument, setPdfDocument] = useState(null)
   const [page, setPage] = useState(1)
   const [pageCount, setPageCount] = useState(1)
@@ -112,6 +113,7 @@ export default function App() {
   const projectInputRef = useRef(null)
   const editorRef = useRef(null)
   const workspaceRef = useRef(null)
+  const cropBarRef = useRef(null)
   const pageProjectsRef = useRef({})
   const pdfDataRef = useRef(null)
 
@@ -177,14 +179,19 @@ export default function App() {
   }
   useEffect(() => {
     const close = event => {
-      if (event.key === 'Escape' && !event.defaultPrevented) { setSettingsPanel(null); setInspectorOpen(false); setOpenPopover(null); setTool(current => current === 'route' || current === 'route-move' ? 'bucket' : current) }
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (settingsPanel) setSettingsPanel(null)
+      else if (tool !== 'bucket') {
+        setCropRequest(null)
+        setTool('bucket')
+      } else setInspectorOpen(false)
     }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [])
+  }, [settingsPanel, tool])
 
   useEffect(() => {
-    loadImage(`${import.meta.env.BASE_URL}assets/sample-line-art.png`).then(setSource)
+    loadImage(`${import.meta.env.BASE_URL}assets/sample-plan.svg`).then(setSource)
   }, [])
 
   useEffect(() => {
@@ -197,7 +204,6 @@ export default function App() {
     const file = event.target.files?.[0]
     if (!file) return
     setBusy(true)
-    setDocumentName(file.name)
     try {
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
         const pdfData = await readDataUrl(file)
@@ -220,7 +226,9 @@ export default function App() {
         setSource(await loadImage(url))
         URL.revokeObjectURL(url)
       }
-      setMessage('线稿已导入，正在识别围合区域')
+      setDocumentName(file.name)
+      setAutoFit(true)
+      setMessage('')
 
 
 
@@ -248,6 +256,7 @@ export default function App() {
       }
       pageProjectsRef.current[page] = current
       setPage(nextPage)
+      setAutoFit(true)
       setTool('bucket')
       setCropRequest(null)
       setSelection(null)
@@ -350,6 +359,7 @@ export default function App() {
       })
       if (!imported) throw new Error('项目缺少线稿或填充数据')
       setDocumentName(project.documentName || file.name.replace(/\.weicolor$/i, ''))
+      setAutoFit(true)
       pageProjectsRef.current = restoredPdf ? (project.pdf.pages || {}) : {}
       pdfDataRef.current = restoredPdf ? project.pdf.data : null
       setPdfDocument(restoredPdf)
@@ -409,6 +419,7 @@ export default function App() {
     const workspace = workspaceRef.current
     if (!workspace || !canvasSize.width || !canvasSize.height) return
     const nextZoom = 200
+    setAutoFit(false)
     setZoom(nextZoom)
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       workspace.scrollTo({
@@ -420,17 +431,48 @@ export default function App() {
     setMessage(`画布已居中 · ${nextZoom}%`)
   }
 
-  const fitCanvas = () => {
+  useEffect(() => {
     const workspace = workspaceRef.current
-    if (!workspace || !canvasSize.width || !canvasSize.height) return
-    const styles = getComputedStyle(workspace)
-    const availableWidth = workspace.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight)
-    const availableHeight = workspace.clientHeight - parseFloat(styles.paddingTop) - parseFloat(styles.paddingBottom)
-    const scale = Math.min(availableWidth / 700, availableHeight / (700 * canvasSize.height / canvasSize.width))
-    setZoom(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.floor(scale * 100))))
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => workspace.scrollTo({ left: 0, top: 0 })))
-    setMessage('已完整显示画布，可继续放大查看细节')
+    if (!autoFit || !canvasSize.width || !canvasSize.height) return
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      const scale = Math.min(width, height * canvasSize.width / canvasSize.height) / 700
+      setZoom(Math.max(1, Math.min(MAX_ZOOM, Math.floor(scale * 100))))
+      workspace.scrollTo(0, 0)
+    })
+    observer.observe(workspace)
+    return () => observer.disconnect()
+  }, [autoFit, canvasSize.width, canvasSize.height])
+
+  const zoomBy = delta => {
+    const workspace = workspaceRef.current
+    const paper = workspace.querySelector('.paper-frame')
+    if (!paper) return
+    const centerX = (workspace.scrollLeft + workspace.clientWidth / 2 - paper.offsetLeft) / paper.offsetWidth
+    const centerY = (workspace.scrollTop + workspace.clientHeight / 2 - paper.offsetTop) / paper.offsetHeight
+    setAutoFit(false)
+    setZoom(value => Math.max(Math.min(value, MIN_ZOOM), Math.min(MAX_ZOOM, value + delta)))
+    window.requestAnimationFrame(() => {
+      workspace.scrollTo(
+        paper.offsetLeft + centerX * paper.offsetWidth - workspace.clientWidth / 2,
+        paper.offsetTop + centerY * paper.offsetHeight - workspace.clientHeight / 2,
+      )
+    })
   }
+
+  useEffect(() => {
+    const shortcut = event => {
+      if (busy || settingsPanel || openPopover || event.defaultPrevented || event.isComposing) return
+      if (event.target.closest('input:not([type=range]):not([type=checkbox]), textarea, [contenteditable]')) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) editorRef.current?.redo()
+        else editorRef.current?.undo()
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [busy, settingsPanel, openPopover])
 
   const rotateCanvas = (clockwise) => {
     if (!editorRef.current?.rotate(clockwise)) return
@@ -462,7 +504,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           {editingBrand ? <input className="brand-input" aria-label="自定义左上角名称" maxLength={24} autoFocus value={brandDraft} onChange={event => setBrandDraft(event.target.value)} onBlur={saveBrandName} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.stopPropagation(); setEditingBrand(false) } }} /> :
-            <button className="brand-edit" type="button" title="点击修改名称" aria-label="修改左上角名称" onClick={() => { setBrandDraft(brandName); setEditingBrand(true) }}>{brandName || '点击设置名称'}</button>}
+            <button className="brand-edit" type="button" title="点击修改名称" aria-label="修改左上角名称" onClick={() => { setBrandDraft(brandName); setEditingBrand(true) }}>{brandName || '设置名称'}<Pencil size={13} /></button>}
         </div>
         <div className="document-title"><FileText size={18} strokeWidth={1.7} /><span>{documentName}</span></div>
         <div className="top-actions">
@@ -486,7 +528,7 @@ export default function App() {
             <div className="fill-mode-buttons" role="group" aria-label="填充方式">
               <button className={`tool-button ${tool === 'bucket' && activeMaterial.type === 'solid' ? 'active' : ''}`} type="button" aria-label="纯色填充" aria-pressed={tool === 'bucket' && activeMaterial.type === 'solid'} onClick={() => chooseMaterial({ ...activeMaterial, type: 'solid', name: '纯色' })}><PaintBucket size={21} strokeWidth={1.7} /><span>纯色</span></button>
               <button className={`tool-button hatch-shortcut ${tool === 'bucket' && activeMaterial.type === 'hatch' ? 'active' : ''}`} type="button" aria-label="45°剖面线" aria-pressed={tool === 'bucket' && activeMaterial.type === 'hatch'} onClick={() => chooseMaterial({ ...activeMaterial, type: 'hatch', name: '45°剖面线', angle: 0, transform: [1, 0, 0, 1, 0, 0], inkColor: '#333333' })}><span className="hatch-symbol" /><span>剖面线</span></button>
-              <button className={`tool-button ${routeToolActive ? 'active' : ''}`} type="button" aria-label="绘制动线" aria-pressed={routeToolActive} disabled={busy || !source} onClick={() => { setTool(routeToolActive ? 'bucket' : 'route'); setCropRequest(null); setOpenPopover(null) }}><span aria-hidden="true">╌╌➜</span><span>动线</span></button>
+              <button className={`tool-button ${routeToolActive ? 'active' : ''}`} type="button" aria-label="绘制动线" aria-pressed={routeToolActive} disabled={busy || !source} onClick={() => { setTool(routeToolActive ? 'bucket' : 'route'); setCropRequest(null); setOpenPopover(null) }}><Route size={19} strokeWidth={1.7} /><span>动线</span></button>
             </div>
             <FillColorPresets color={activeMaterial.color} onChange={chooseFillColor} open={openPopover === 'palette'} onOpenChange={open => setOpenPopover(open ? 'palette' : null)} />
             <div className="quick-shadow-controls">
@@ -516,11 +558,11 @@ export default function App() {
               <button type="button" onClick={() => setSettingsPanel('history')} aria-label="历史记录"><HistoryIcon size={16} /></button>
             </div>
             <div className="canvas-view-controls">
+              <button className="canvas-fit-control fit-view" type="button" onClick={() => setAutoFit(true)} aria-label="完整显示画布" title="完整显示画布"><Maximize size={15} /><span>适合窗口</span></button>
               <button className="canvas-center-control" type="button" onClick={centerCanvas} aria-label="一键居中并放大到200%" title="居中并放大到 200%"><LocateFixed size={16} /><span>居中</span></button>
               <button className="canvas-fit-control" type="button" disabled={busy || !source} onClick={() => rotateCanvas(false)} aria-label="向左旋转90度" title="向左旋转 90°"><RotateCcw size={16} /></button>
               <button className="canvas-fit-control" type="button" disabled={busy || !source} onClick={() => rotateCanvas(true)} aria-label="向右旋转90度" title="向右旋转 90°"><RotateCw size={16} /></button>
               <WorkbenchPopover label="画布工具" open={openPopover === 'canvas'} onToggle={() => setOpenPopover(value => value === 'canvas' ? null : 'canvas')} onClose={() => setOpenPopover(null)} triggerClass="canvas-fit-control" panelClass="command-panel canvas-command-panel" trigger={<><Settings2 size={16} /><span>画布工具</span></>}>
-                <button type="button" onClick={() => { fitCanvas(); setOpenPopover(null) }} aria-label="完整显示画布"><ScanLine size={16} />完整显示</button>
                 <button type="button" aria-label="自由裁剪" disabled={busy || !source} onClick={() => { startCrop('free', null); setOpenPopover(null) }}><Crop size={16} />自由裁剪</button>
                 <button type="button" aria-label="画布比例" onClick={() => { setSettingsPanel('settings'); setOpenPopover(null) }}><Settings2 size={16} />画布比例与设置</button>
                 <button type="button" aria-label="选择区域" aria-pressed={tool === 'select'} onClick={() => { setTool('select'); setCropRequest(null); setOpenPopover(null) }}><MousePointer2 size={16} />选择区域</button>
@@ -544,6 +586,7 @@ export default function App() {
               <button type="button" aria-label="删除当前动线" onClick={() => editorRef.current?.editRoute(selectedRouteIndex, null)}><Trash2 size={14} /></button>
             </>}
           </div>}
+          <div ref={cropBarRef} className="crop-bar" />
           <div className="workspace" ref={workspaceRef}>
             {message ? <div className={`toast ${busy ? 'busy' : ''}`} role="status"><ScanLine size={17} />{message}</div> : null}
             {source ? (
@@ -574,6 +617,7 @@ export default function App() {
 
               zoom={zoom}
               cropRequest={cropRequest}
+              cropBarRef={cropBarRef}
               onRegions={setRegionCount}
               onLayersChange={setFillLayers}
               onMessage={setMessage}
@@ -609,7 +653,6 @@ export default function App() {
               linePosition={linePosition} onLinePositionChange={setLinePosition} />}
           </MaterialInteraction>
           </div>
-          <div className="inspector-footer"><span>{selectedMaterial ? '修改可撤回' : '仅影响下一次填充'}</span></div>
         </aside>
       </div>
 
@@ -700,8 +743,27 @@ export default function App() {
       </div> : null}
 
       <footer className="statusbar">
-        <div className="region-status"><ScanLine size={17} /><span>{regionCount} 个区域</span><span className="active-tool-status">{busy ? '处理中…' : tool === 'bucket' ? `油漆桶 · ${activeMaterial.name}` : tool === 'crop' ? '裁剪 · 应用后生效' : '选择 · 选色开始填充'}</span></div>
-        <div className="zoom-controls">{pdfDocument && pageCount > 1 && <div className="pdf-page-controls" aria-label="PDF 分页"><button type="button" aria-label="上一页" disabled={busy || page <= 1} onClick={() => changePage(page - 1)}><ChevronLeft size={16} /></button><span>第 {page} / {pageCount} 页</span><button type="button" aria-label="下一页" disabled={busy || page >= pageCount} onClick={() => changePage(page + 1)}><ChevronRight size={16} /></button></div>}<button type="button" onClick={() => setZoom((value) => Math.max(MIN_ZOOM, value - ZOOM_STEP))} aria-label="缩小画布"><ZoomOut size={16} /></button><span>{zoom}%</span><button type="button" onClick={() => setZoom((value) => Math.min(MAX_ZOOM, value + ZOOM_STEP))} aria-label="放大画布"><ZoomIn size={16} /></button></div>
+        <div className="region-status">
+          <ScanLine size={16} /><span>{regionCount} 个区域</span>
+          <span className="active-tool-status">{busy ? '处理中…' : routeToolActive ? (movingRoute ? '移动动线' : '绘制动线') : tool === 'crop' ? '裁剪' : tool === 'select' ? '选择区域' : activeMaterial.name}</span>
+        </div>
+        {pdfDocument && pageCount > 1 && (
+          <div className="pdf-page-controls" aria-label="PDF 分页">
+            <button type="button" aria-label="上一页" disabled={busy || page <= 1} onClick={() => changePage(page - 1)}><ChevronLeft size={16} /></button>
+            <label className="page-jump">
+              <span>第 {page} / {pageCount} 页</span>
+              <select aria-label="跳转到 PDF 页面" disabled={busy} value={page} onChange={event => changePage(Number(event.target.value))}>
+                {Array.from({ length: pageCount }, (_, i) => <option key={i} value={i + 1}>第 {i + 1} 页</option>)}
+              </select>
+            </label>
+            <button type="button" aria-label="下一页" disabled={busy || page >= pageCount} onClick={() => changePage(page + 1)}><ChevronRight size={16} /></button>
+          </div>
+        )}
+        <div className="zoom-controls">
+          <button type="button" onClick={() => zoomBy(-ZOOM_STEP)} aria-label="缩小画布"><ZoomOut size={16} /></button>
+          <span>{zoom}%</span>
+          <button type="button" onClick={() => zoomBy(ZOOM_STEP)} aria-label="放大画布"><ZoomIn size={16} /></button>
+        </div>
       </footer>
     </main>
   )

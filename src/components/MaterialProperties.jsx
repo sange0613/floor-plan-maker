@@ -7,13 +7,15 @@ export default function MaterialProperties({ material, selection, scope, onScope
   const region = selection?.seed != null
   return <div className="material-properties">
     <div className="property-context"><span className="context-dot" />{selection ? region ? '已选区域' : '已选材质图层' : '下一次填充'}</div>
-    <div className="current-material"><MaterialThumbnail material={material} /><div><strong>{materialName(material)}</strong><small>{textured ? '建筑纹理 · 无缝重复' : '纯色填充'}</small></div></div>
+    {textured && <div className="current-material"><MaterialThumbnail material={material} /><strong>{materialName(material)}</strong></div>}
     {selection ? <>
       <label className="material-field">材质范围<select aria-label="材质修改范围" value={region ? scope : 'material'} onChange={event => onScopeChange(event.target.value)} disabled={!region}>
         <option value="region">仅此区域</option><option value="material">同材质全部区域</option>
       </select></label>
     </> : null}
-    <span className="mini-label">底色</span><FillColorInput color={material.color} onChange={color => onChange({ color })} />
+    <FillColorInput color={material.color} onChange={color => onChange({ color })} />
+    <label className="field-label" htmlFor="fill-opacity">填充不透明度<output>{material.opacity}%</output></label>
+    <input id="fill-opacity" className="slider" type="range" min="0" max="100" value={material.opacity} onChange={event => onChange({ opacity: Number(event.target.value) })} />
     {textured ? <div className="texture-fields">
       <label className="material-field">纹理大小<span className="value-unit"><input aria-label="纹理大小" type="number" min="8" max="240" value={material.size} onChange={event => onChange({ size: Number(event.target.value) })} />px</span></label>
       <input aria-label="纹理大小滑块" className="slider" type="range" min="8" max="240" value={material.size} onChange={event => onChange({ size: Number(event.target.value) })} />
