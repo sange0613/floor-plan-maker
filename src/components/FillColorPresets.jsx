@@ -3,6 +3,11 @@ import { Check, Palette } from 'lucide-react'
 import WorkbenchPopover from './WorkbenchPopover'
 
 export const COLOR_PRESETS = [
+  { id: 'oak', group: '建筑配色', name: '原木奶油', colors: ['#74563E','#AE855F','#CDB08F','#E3D4BD','#F8F1E5'] },
+  { id: 'wabi', group: '建筑配色', name: '侘寂灰棕', colors: ['#514943','#837367','#A39483','#C5BBAF','#E8E1D9'] },
+  { id: 'ink', group: '建筑配色', name: '东方水墨', colors: ['#202C2A','#50645D','#879B90','#B8C9BC','#EFF0E6'] },
+  { id: 'steel', group: '建筑配色', name: '建筑冷灰', colors: ['#263443','#52687B','#879AA9','#B7C5CE','#E7EDF0'] },
+  { id: 'red', group: '建筑配色', name: '红黑构成', colors: ['#1D1B1B','#A32725','#DC493A','#BDB6AE','#F7F4EF'] },
   { id: 'bauhaus-classic', group: '包豪斯配色', name: '经典原色', colors: ['#D94B3D', '#F2C94C', '#2F5D8C', '#E8E1D4', '#1E1E1C'] },
   { id: 'bauhaus-kandinsky', group: '包豪斯配色', name: '康定斯基', colors: ['#D83A2E', '#F2B705', '#2364AA', '#F1E6CF', '#20201E'] },
   { id: 'bauhaus-dessau', group: '包豪斯配色', name: '德绍建筑', colors: ['#C84335', '#DDAE32', '#315D80', '#B8B6AC', '#272727'] },
@@ -21,7 +26,7 @@ const GRAYS = [
   ['中浅灰', '#AAAAAA'], ['浅灰', '#DDDDDD'], ['白', '#FFFFFF'],
 ]
 
-export default function FillColorPresets({ color, onChange, open, onOpenChange }) {
+export default function FillColorPresets({ color, onChange, open, onOpenChange, onApply, recent }) {
   const [selectedPresetId, setSelectedPresetId] = useState('neutral-gray')
   const selectedPreset = COLOR_PRESETS.find((preset) => preset.id === selectedPresetId) || COLOR_PRESETS[0]
 
@@ -35,6 +40,9 @@ export default function FillColorPresets({ color, onChange, open, onOpenChange }
       </div>
       <WorkbenchPopover label="更多配色" open={open} onToggle={() => onOpenChange(!open)} onClose={() => onOpenChange(false)} triggerClass="palette-trigger" panelClass="workbench-palette"
         trigger={<><Palette size={19} strokeWidth={1.7} /><span>更多配色</span><i style={{ background: color }} aria-hidden="true" /></>}>
+          {recent.length > 0 && <div className="recent-colors">最近使用
+            {recent.map(hex => <button type="button" key={hex} title={hex} aria-label={`最近使用 ${hex}`} style={{ background: hex }} onClick={() => onChange(hex)} />)}
+          </div>}
           <select aria-label="选择配色方案" value={selectedPresetId} onChange={(event) => setSelectedPresetId(event.target.value)}>
             {PRESET_GROUPS.map((group) => (
               <optgroup label={group} key={group}>
@@ -61,6 +69,7 @@ export default function FillColorPresets({ color, onChange, open, onOpenChange }
             )
           })}
           </div>
+          <button type="button" className="full-button" onClick={() => onApply(selectedPreset.colors)}>整页换色</button>
       </WorkbenchPopover>
     </div>
   )

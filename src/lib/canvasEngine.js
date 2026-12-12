@@ -99,7 +99,7 @@ export function findClosedRegion({ x, y, mask, width, height }) {
   return { status: 'closed', pixels: queue.subarray(0, tail) }
 }
 
-export function analyzeRegions(mask, width, height, fillData, keyAt) {
+export function analyzeRegions(mask, width, height, fillData, keyAt, labels) {
   const total = width * height
   const visited = new Uint8Array(total)
   const queue = new Int32Array(total)
@@ -137,7 +137,10 @@ export function analyzeRegions(mask, width, height, fillData, keyAt) {
       if (y > 0) visit(current - width)
       if (y + 1 < height) visit(current + width)
     }
-    if (!touchesEdge && area > 0) regions += 1
+    if (!touchesEdge && area > 0) {
+      regions += 1
+      if (labels) for (let i = 0; i < tail; i++) labels[queue[i]] = regions
+    }
     for (const color of colors) {
       const hex = typeof color === 'string' ? color : `#${color.toString(16).padStart(6, '0').toUpperCase()}`
       layerCounts.set(hex, (layerCounts.get(hex) || 0) + 1)

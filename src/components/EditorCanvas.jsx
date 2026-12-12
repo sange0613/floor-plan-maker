@@ -1,11 +1,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { composeSheet } from '../lib/sheet'
 import { analyzeRegions, countClosedRegions, createLineMask, findClosedRegion, hexToRgb } from '../lib/canvasEngine'
 import { createMaterialState, cloneMaterialState, paintRegion, editMaterial, deleteMaterial, materialName, normalizeMaterial, encodeAssignments, decodeAssignments, migrateLegacyFill, transformMaterials, materialBasePixels, setColorShadows } from '../lib/materials'
 import { renderMaterialFill } from '../lib/materialPatterns'
 import { drawArtworkLayers } from '../lib/compositeLayers'
 import { rotatePlane } from '../lib/rotatePlane'
-import { drawRoutes, hitRoute, readRoutes, transformRoutes } from '../lib/routes'
+import { drawRoutes, hitRoute, readRoutes, transformRoutes, routePoints } from '../lib/routes'
+import { assignMaterial } from '../lib/materials'
 
 const loadDataImage = (url) => new Promise((resolve, reject) => {
   const image = new Image()
@@ -42,6 +44,7 @@ const distributeByFactor = (range, slices, factor, addUp) => {
 
 const EditorCanvas = forwardRef(function EditorCanvas(
   {
+    multiRoute, editNodes, selectedRouteIndex, onPaint,
     source, tool, fillColor, activeMaterial, onMaterialStateChange = () => {}, onSelectionChange = () => {}, busy, lineColor, lineOpacity, linePosition = 'top', sensitivity, gapSize, hoverPreview, background, backgroundOpacity,
     fillLayerOpacities, fillLayerVisibility, fillLayerShadows, zoom, cropRequest, cropBarRef, onRegions, onLayersChange, onMessage,
     onBusy, onCanvasSize, onCropApplied, onCropCancel, onHistoryChange, onRoutesChange, onRouteSelect, snapRoute,
@@ -58,10 +61,18 @@ const EditorCanvas = forwardRef(function EditorCanvas(
   const lastHoverSeedRef = useRef(-1)
   const selectionRef = useRef(null)
   const interactionRef = useRef(null)
+  const sourcePng = useRef(new WeakMap())
   const timelineRef = useRef({ entries: [], index: -1, sequence: 0 })
   const [cropSelection, setCropSelection] = useState(null)
   const [routeStart, setRouteStart] = useState(null)
-  useEffect(() => { setRouteStart(null) }, [tool, source])
+  const chainRef = useRef(null)
+  const strokeRef = useRef(null)
+  const skipClick = useRef(false)
+  const stopChain = () => {
+    chainRef.current = null
+    setRouteStart(null)
+  }
+  useEffect(stopChain, [tool, multiRoute, source])
   const engineRef = useRef({
     mask: null, lineAlpha: null, fill: null, displayFill: null, width: 0, height: 0,
     history: [], fillCanvas: null, lineCanvas: null, hoverCanvas: null, hoverBounds: null,
@@ -146,7 +157,22 @@ const EditorCanvas = forwardRef(function EditorCanvas(
     const ctx = canvas.getContext('2d')
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     if (engine.routesVisible !== false) drawRoutes(ctx, routes, highlighted)
+    if (editNodes && tool === 'route-move' && engine.routesVisible !== false) {
+      const route = routes?.[highlighted >= 0 ? highlighted : selectedRouteIndex]
+      const scale = canvas.width / (canvas.clientWidth || canvas.width)
+      ctx.fillStyle = '#fff'
+      ctx.strokeStyle = '#222'
+      ctx.lineWidth = 1.5 * scale
+      for (const [x, y] of route ? routePoints(route) : []) {
+        ctx.beginPath()
+        ctx.arc(x, y, 5 * scale, 0, 2 * Math.PI)
+        ctx.fill()
+        ctx.stroke()
+      }
+    }
   }
+
+  useEffect(() => { if (engineRef.current.width) renderRoutes() }, [tool, editNodes, selectedRouteIndex, zoom])
 
   useEffect(() => {
     if (tool !== 'route-move' && routeDragRef.current) {
@@ -445,7 +471,38 @@ const EditorCanvas = forwardRef(function EditorCanvas(
   }
 
   useImperativeHandle(ref, () => ({
+    stopChain,
+    changeLayers(mapper, label) {
+      const engine = engineRef.current
+      if (busy || !engine.materialState) return
+      let changed = false
+      for (const id of engine.layerOrder) {
+        const layer = engine.materialState.materials[id]
+        const patch = mapper(layer, Number(id))
+        if (!patch) continue
+        const next = normalizeMaterial({ ...layer, ...patch })
+        if (JSON.stringify(next) === JSON.stringify(layer)) continue
+        engine.materialState.materials[id] = next
+        changed = true
+      }
+      if (!changed) return onMessage('没有需要调整的图层')
+      emitLayers()
+      render()
+      if (interactionRef.current) Object.assign(interactionRef.current, { changed: true, label })
+      else recordHistory(label)
+      onMessage(label + ' · 可撤销')
+    },
+    styleRoute(index, patch) {
+      const engine = engineRef.current
+      if (!engine.routes?.[index] || busy) return
+      engine.routes = engine.routes.map((item, i) => i === index ? { ...item, ...patch } : item)
+      onRoutesChange(engine.routes, engine.routesVisible !== false)
+      renderRoutes()
+      if (interactionRef.current) Object.assign(interactionRef.current, { changed: true, label: '动线样式' })
+      else recordHistory('动线样式')
+    },
     editRoute(index, bend) {
+      stopChain()
       const engine = engineRef.current
       if (busy || !engine.routes?.[index] || engine.routes[index].bend === bend) return
       engine.routes = bend == null ? engine.routes.filter((_, i) => i !== index)
@@ -454,6 +511,7 @@ const EditorCanvas = forwardRef(function EditorCanvas(
       recordHistory(bend == null ? '删除动线' : '调整动线')
     },
     toggleRoutes() {
+      stopChain()
       const engine = engineRef.current
       if (busy || !engine.routes?.length) return
       engine.routesVisible = engine.routesVisible === false
@@ -577,7 +635,7 @@ const EditorCanvas = forwardRef(function EditorCanvas(
       const id = Object.keys(engineRef.current.materialState.materials).find(id => engineRef.current.materialState.materials[id].color === color)
       return id ? ref.current.deleteMaterial(id) : false
     },
-    exportPng({ scale = 1, transparent = false } = {}) {
+    exportPng({ scale = 1, transparent = false, sheet } = {}) {
       endMaterialInteraction()
       clearHover()
       render()
@@ -589,40 +647,30 @@ const EditorCanvas = forwardRef(function EditorCanvas(
       if (!transparent) {
         naturalContext.drawImage(canvasRef.current, 0, 0)
       } else {
-        if (background) {
-          const backgroundScale = Math.max(engine.width / background.width, engine.height / background.height)
-          const width = background.width * backgroundScale
-          const height = background.height * backgroundScale
-          naturalContext.save()
-          naturalContext.globalAlpha = backgroundOpacity / 100
-          naturalContext.drawImage(background, (engine.width - width) / 2, (engine.height - height) / 2, width, height)
-          naturalContext.restore()
-        }
         drawArtworkLayers(naturalContext, engine, linePosition)
       }
       if (engine.routesVisible !== false) drawRoutes(naturalContext, engine.routes)
-      const output = document.createElement('canvas')
-      output.width = engine.width * scale
-      output.height = engine.height * scale
-      const outputContext = output.getContext('2d')
-      outputContext.imageSmoothingEnabled = true
-      outputContext.imageSmoothingQuality = 'high'
-      outputContext.drawImage(natural, 0, 0, output.width, output.height)
-      render()
-      return output.toDataURL('image/png')
+      const url = composeSheet(natural, engine, scale, sheet).toDataURL('image/png')
+      if (url === 'data:,') throw new Error('画布过大')
+      return url
     },
-    exportProjectData() {
-      endMaterialInteraction()
+    exportProjectData(draft = false) {
+      if (!draft) endMaterialInteraction()
       const engine = engineRef.current
       if (!engine.fill || !sourceRef.current) return null
       const rawFillCanvas = document.createElement('canvas')
-      rawFillCanvas.width = engine.width
-      rawFillCanvas.height = engine.height
-      rawFillCanvas.getContext('2d').putImageData(new ImageData(materialBasePixels(engine.materialState), engine.width, engine.height), 0, 0)
+      // Drafts restore from assignments. Only portable files need the legacy fill bitmap.
+      if (!draft) {
+        rawFillCanvas.width = engine.width
+        rawFillCanvas.height = engine.height
+        rawFillCanvas.getContext('2d').putImageData(new ImageData(materialBasePixels(engine.materialState), engine.width, engine.height), 0, 0)
+      }
+      const source = sourceRef.current
+      if (!sourcePng.current.has(source)) sourcePng.current.set(source, source.toDataURL('image/png'))
       return {
         width: engine.width,
         height: engine.height,
-        source: sourceRef.current.toDataURL('image/png'),
+        source: sourcePng.current.get(source),
         fill: rawFillCanvas.toDataURL('image/png'),
         layerCounts: Array.from(engine.layerCounts.entries()),
         layerOrder: [...engine.layerOrder],
@@ -709,6 +757,7 @@ const EditorCanvas = forwardRef(function EditorCanvas(
   }))
 
   const handleCanvasClick = (event) => {
+    if (skipClick.current) return
     endMaterialInteraction()
     if (busy || !engineRef.current.fill) { onMessage('正在处理线稿，请稍后再填色'); return }
     if (tool === 'crop' || tool === 'route-move') return
@@ -721,7 +770,7 @@ const EditorCanvas = forwardRef(function EditorCanvas(
     if (tool === 'route') {
       if (!routeStart) {
         setRouteStart([x, y])
-        onMessage('点击终点，箭头将指向终点')
+        onMessage(multiRoute ? '继续点击添加转折点，结束时点「完成」' : '点击终点，箭头将指向终点')
       } else {
         const [startX, startY] = routeStart
         const dx = x - startX
@@ -733,9 +782,17 @@ const EditorCanvas = forwardRef(function EditorCanvas(
         }
         if (Math.hypot(end[0] - startX, end[1] - startY) < 2) return
         const width = Math.min(50, Math.max(2, engine.width / 250))
-        engine.routes = [...(engine.routes || []), { start: routeStart, end, bend: 0, width }]
+        const previous = engine.routes?.at(-1)
+        if (multiRoute && previous && chainRef.current === previous.end) {
+          const extended = { ...previous, via: [...previous.via, previous.end], end }
+          engine.routes = [...engine.routes.slice(0, -1), extended]
+        } else {
+          const [route] = readRoutes([{ start: routeStart, end, bend: 0, width, radius: width * 7 }])
+          engine.routes = [...(engine.routes || []), route]
+        }
         engine.routesVisible = true
-        setRouteStart(null)
+        chainRef.current = multiRoute ? end : null
+        setRouteStart(chainRef.current)
         render()
         recordHistory('绘制动线')
       }
@@ -747,8 +804,15 @@ const EditorCanvas = forwardRef(function EditorCanvas(
       else { selectRegion(null); onMessage(region.status === 'line' ? '点到线稿了，请点击区域内部' : '请选择围合区域') }
       return
     }
+    if (event.altKey) {
+      const seed = y * engine.width + x
+      const id = engine.materialState.assignments[seed]
+      if (id) ref.current.deleteMaterial(id, { scope: 'region', seed })
+      return
+    }
     const result = paintRegion(engine.materialState, { x, y, ...engine, material: activeMaterial || { color: fillColor } })
     if (result.status === 'filled') {
+      onPaint(activeMaterial.color)
       refreshLayerCounts()
       selectRegion(y * engine.width + x)
       render()
@@ -838,30 +902,107 @@ const EditorCanvas = forwardRef(function EditorCanvas(
     const dx = point.x - drag.start.x
     const dy = point.y - drag.start.y
     if (!dx && !dy) return drag.routes
+    if (drag.node >= 0) {
+      const route = drag.routes[drag.index]
+      const points = routePoints(route)
+      points[drag.node] = [point.x, point.y]
+      const moved = { ...route, start: points[0], end: points.at(-1), via: points.slice(1, -1) }
+      return drag.routes.map((item, i) => i === drag.index ? moved : item)
+    }
     const [route] = transformRoutes([drag.routes[drag.index]], ([x, y]) => [x + dx, y + dy])
     return drag.routes.map((item, index) => index === drag.index ? route : item)
   }
 
   const handlePointerDown = event => {
+    skipClick.current = false
+    if (tool === 'bucket' && !busy && event.button === 0 && event.pointerType !== 'touch' && !event.altKey) {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      strokeRef.current = { id: event.pointerId, points: [pointFromEvent(event)], x: event.clientX, y: event.clientY }
+      return
+    }
     if (tool !== 'route-move') return handleCropPointerDown(event)
     const engine = engineRef.current
     if (busy || event.button !== 0 || routeDragRef.current || engine.routesVisible === false || !engine.routes?.length) return
     const start = pointFromEvent(event)
     const scale = engine.width / event.currentTarget.getBoundingClientRect().width
-    const index = hitRoute(routeCanvasRef.current.getContext('2d'), engine.routes, start.x, start.y, 10 * scale)
+    const selected = engine.routes[selectedRouteIndex]
+    const node = editNodes && selected ? routePoints(selected).findIndex(([x,y]) => Math.hypot(x-start.x, y-start.y) <= 12 * scale) : -1
+    const index = node >= 0 ? selectedRouteIndex : hitRoute(routeCanvasRef.current.getContext('2d'), engine.routes, start.x, start.y, 10 * scale)
     if (index < 0) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    routeDragRef.current = { pointerId: event.pointerId, routes: engine.routes, index, start }
+    routeDragRef.current = { pointerId: event.pointerId, routes: engine.routes, index, start, node }
     onRouteSelect(index)
     renderRoutes(engine.routes, index)
   }
 
   const handlePointerMove = event => {
+    const stroke = strokeRef.current
+    if (stroke?.id === event.pointerId) {
+      if (!stroke.dragging && Math.hypot(event.clientX - stroke.x, event.clientY - stroke.y) < 5) return
+      const overlay = hoverCanvasRef.current
+      if (!stroke.dragging) {
+        stroke.dragging = true
+        clearHover()
+        overlay.width = engineRef.current.width
+        overlay.height = engineRef.current.height
+      }
+      const ctx = overlay.getContext('2d')
+      const prev = stroke.points.at(-1)
+      const point = pointFromEvent(event)
+      ctx.strokeStyle = activeMaterial.color
+      ctx.lineWidth = 4 * overlay.width / overlay.clientWidth
+      ctx.beginPath()
+      ctx.moveTo(prev.x, prev.y)
+      ctx.lineTo(point.x, point.y)
+      ctx.stroke()
+      stroke.points.push(point)
+      return
+    }
     if (tool !== 'route-move') return handleCropPointerMove(event)
     const drag = routeDragRef.current
     if (drag?.pointerId === event.pointerId && drag.routes === engineRef.current.routes) {
       renderRoutes(moveRoute(event, drag), drag.index)
     }
+  }
+
+  const finishStroke = event => {
+    const stroke = strokeRef.current
+    strokeRef.current = null
+    if (!stroke?.dragging) return
+    skipClick.current = true
+    clearHover()
+    if (busy || tool !== 'bucket') return
+    const engine = engineRef.current
+    const { width, height, mask, materialState } = engine
+    const labels = new Uint32Array(width * height)
+    analyzeRegions(mask, width, height, null, null, labels)
+    const hits = new Set()
+    stroke.points.push(pointFromEvent(event))
+    for (let i = 1; i < stroke.points.length; i++) {
+      const a = stroke.points[i - 1], b = stroke.points[i]
+      const steps = Math.max(1, Math.abs(a.x-b.x), Math.abs(a.y-b.y))
+      for (let j = 0; j <= steps; j++) {
+        const x = Math.round(a.x + (b.x-a.x)*j/steps)
+        const y = Math.round(a.y + (b.y-a.y)*j/steps)
+        if (x < width && y < height && labels[y*width+x]) hits.add(labels[y*width+x])
+      }
+    }
+    if (!hits.size) return onMessage('请划过围合区域内部')
+    const id = assignMaterial(materialState, [], activeMaterial)
+    let changed = false
+    for (let i = 0; i < labels.length; i++) {
+      if (hits.has(labels[i]) && materialState.assignments[i] !== id) {
+        materialState.assignments[i] = id
+        changed = true
+      }
+    }
+    if (!changed) return
+    onPaint(activeMaterial.color)
+    selectRegion(null)
+    refreshLayerCounts()
+    render()
+    recordHistory('连续填色')
+    onMessage(`已填充 ${hits.size} 个区域`)
   }
 
   const finishRouteDrag = (event, commit = false) => {
@@ -953,7 +1094,8 @@ const EditorCanvas = forwardRef(function EditorCanvas(
         onClick={handleCanvasClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={event => { finishRouteDrag(event, true); handleCropPointerUp(event) }}
+        onPointerUp={event => { finishStroke(event); finishRouteDrag(event, true); handleCropPointerUp(event) }}
+        onPointerCancel={() => { strokeRef.current = null; clearHover() }}
         onLostPointerCapture={finishRouteDrag}
         onPointerLeave={() => clearHover()}
         className={`art-canvas tool-${tool}`}

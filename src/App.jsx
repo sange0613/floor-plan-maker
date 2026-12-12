@@ -5,6 +5,9 @@ import {
   Undo2, Upload, ZoomIn, ZoomOut, Layers, Settings2, X, SlidersHorizontal, MoreHorizontal,
 } from 'lucide-react'
 import EditorCanvas from './components/EditorCanvas'
+import { get, set } from 'idb-keyval'
+import { useWorkspace } from './components/useWorkspace'
+import RouteStyle from './components/RouteStyle'
 import AppearanceSettings from './components/AppearanceSettings'
 import FillColorPresets from './components/FillColorPresets'
 import FillShadowSettings, { DEFAULT_FILL_SHADOW } from './components/FillShadowSettings'
@@ -60,6 +63,7 @@ const imageToDataUrl = (image) => {
 const MIN_ZOOM = 10
 const MAX_ZOOM = 400
 const ZOOM_STEP = 10
+const noop = () => {}
 
 export default function App() {
   const [brandName, setBrandName] = useState(() => { try { return localStorage.getItem('floor-plan-custom-name') || '' } catch { return '' } })
@@ -68,6 +72,15 @@ export default function App() {
   const [source, setSource] = useState(null)
   const [documentName, setDocumentName] = useState('住宅平面图 · 示例')
   const [tool, setTool] = useState('bucket')
+  const [multiRoute, setMultiRoute] = useState(false)
+  const [editNodes, setEditNodes] = useState(false)
+  const [recent, setRecent] = useState([])
+  const [sheet, setSheet] = useState({})
+  const [draft, setDraft] = useState(null)
+  const hasEdited = useRef(false)
+  const replaceTargets = useRef(null)
+  const [batch, setBatch] = useState(0)
+  const batchRef = useRef(null)
   const movingRoute = tool === 'route-move'
   const routeToolActive = tool === 'route' || movingRoute
   const [routeLayer, setRouteLayer] = useState({ routes: [], visible: true })
@@ -113,6 +126,7 @@ export default function App() {
   const projectInputRef = useRef(null)
   const editorRef = useRef(null)
   const workspaceRef = useRef(null)
+  const [focusMode, setFocusMode] = useWorkspace(workspaceRef, setZoom, setAutoFit, settingsPanel)
   const cropBarRef = useRef(null)
   const pageProjectsRef = useRef({})
   const pdfDataRef = useRef(null)
@@ -149,6 +163,18 @@ export default function App() {
     else setActiveMaterial(current => normalizeMaterial({ ...current, ...patch }))
   }
   const quickColor = selectedMaterial?.color || activeMaterial.color
+  const colors = [...new Set(fillLayers.map(layer => layer.color))]
+  const changePalette = palette => {
+    const brightness = hex => parseInt(hex.slice(1,3),16)*.3 + parseInt(hex.slice(3,5),16)*.59 + parseInt(hex.slice(5),16)*.11
+    const order = (a,b) => brightness(a) - brightness(b)
+    const sorted = [...palette].sort(order)
+    const mapping = new Map([...colors].sort(order).map((color, index) => {
+      const fraction = colors.length === 1 ? .5 : index / (colors.length - 1)
+      return [color, sorted[Math.round(fraction * (sorted.length - 1))]]
+    }))
+    editorRef.current.changeLayers(layer => ({ color: mapping.get(layer.color) }), '整页换色')
+    setOpenPopover(null)
+  }
   const effectiveShadowScope = selectedMaterial ? shadowScope : 'color'
   const fillMaterial = quickFillMaterial(activeMaterial, autoShadow, fillLayers, DEFAULT_FILL_SHADOW)
   const sameColorLayers = fillLayers.filter(layer => layer.color === quickColor)
@@ -179,7 +205,7 @@ export default function App() {
   }
   useEffect(() => {
     const close = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || batch) return
       if (settingsPanel) setSettingsPanel(null)
       else if (tool !== 'bucket') {
         setCropRequest(null)
@@ -188,7 +214,7 @@ export default function App() {
     }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [settingsPanel, tool])
+  }, [settingsPanel, tool, batch])
 
   useEffect(() => {
     loadImage(`${import.meta.env.BASE_URL}assets/sample-plan.svg`).then(setSource)
@@ -227,6 +253,8 @@ export default function App() {
         URL.revokeObjectURL(url)
       }
       setDocumentName(file.name)
+      setDraft(null)
+      setSheet({})
       setAutoFit(true)
       setMessage('')
 
@@ -303,20 +331,61 @@ export default function App() {
     }
   }
 
+  const exportOptions = { scale: exportScale, transparent: exportTransparent, sheet }
+  const exportAll = async () => {
+    if (batch || busy || !pdfDocument) return
+    setBatch(1)
+    try {
+      const { zipSync } = await import('fflate')
+      const files = {}
+      for (let number = 1; number <= pageCount; number++) {
+        setBatch(number)
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        let target = editorRef.current
+        if (number !== page) {
+          target = batchRef.current
+          let data = pageProjectsRef.current[number]
+          if (!data) {
+            const original = await renderPdfPage(pdfDocument, number)
+            const blank = document.createElement('canvas')
+            data = { width: original.width, height: original.height, source: original.toDataURL(), fill: blank.toDataURL() }
+          }
+          if (!await target.importProjectData(data, { sensitivity, gapSize })) throw new Error('页面读取失败')
+        }
+        const png = target.exportPng(exportOptions)
+        const bytes = await (await fetch(png)).arrayBuffer()
+        files[`第${String(number).padStart(3,'0')}页.png`] = new Uint8Array(bytes)
+      }
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([zipSync(files, { level: 0 })], { type: 'application/zip' }))
+      link.download = documentName.replace(/\.pdf$/i, '') + '_全部页面.zip'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      setSettingsPanel(null)
+      setMessage('全部页面已打包')
+    } catch {
+      window.alert('批量导出失败，请降低导出尺寸后重试')
+    } finally { setBatch(0) }
+  }
   const exportArtwork = () => {
-    const url = editorRef.current?.exportPng({ scale: exportScale, transparent: exportTransparent })
+    let url
+    try {
+      url = editorRef.current?.exportPng(exportOptions)
+    } catch {
+      setMessage('导出失败，请降低导出尺寸后重试')
+    }
     if (!url) return
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = `${documentName.replace(/\.[^.]+$/, '')}${pageCount > 1 ? `_第${page}页` : ''}_填色.png`
     anchor.click()
-    setMessage(`作品已导出 · ${exportScale}× PNG${exportTransparent ? ' · 透明背景' : ''}`)
+    setMessage('作品已导出 · PNG')
   }
 
-  const saveProject = () => {
-    const editor = editorRef.current?.exportProjectData()
+  const buildProject = (automatic = false) => {
+    const editor = editorRef.current?.exportProjectData(automatic)
     if (!editor) return
-    const project = {
+    return {
       version: 2,
       savedAt: new Date().toISOString(),
       documentName,
@@ -324,10 +393,32 @@ export default function App() {
       ...(pdfDocument && pdfDataRef.current ? { pdf: { data: pdfDataRef.current, currentPage: page, pages: { ...pageProjectsRef.current, [page]: editor } } } : {}),
       settings: {
         fillColor: activeMaterial.color, lineColor, lineOpacity, linePosition, sensitivity, gapSize, hoverPreview,
-        backgroundOpacity, activeMaterial, autoShadow,
+        backgroundOpacity, activeMaterial, autoShadow, sheet, recent,
       },
       background: background ? { name: backgroundName, data: imageToDataUrl(background) } : null,
     }
+  }
+
+  useEffect(() => {
+    get('floor-plan-draft').then(saved => { if (saved) setDraft(saved) }).catch(() => setMessage('浏览器无法读取草稿'))
+  }, [])
+
+  useEffect(() => {
+    if (busy || !currentHistoryId || draft) return
+    if (!hasEdited.current && documentName === '住宅平面图 · 示例' && currentHistoryId === 1 && !background && !Object.keys(sheet).length && lineColor === '#1A1A1A' && lineOpacity === 100 && linePosition === 'top') return
+    hasEdited.current = true
+    const timer = setTimeout(async () => {
+      try {
+        const project = buildProject(true)
+        if (project) await set('floor-plan-draft', project)
+      } catch { setMessage('本地草稿保存失败，请手动保存项目') }
+    }, 950)
+    return () => clearTimeout(timer)
+  }, [busy, currentHistoryId, draft, background, backgroundOpacity, lineColor, lineOpacity, linePosition, sheet, page, documentName])
+
+  const saveProject = () => {
+    const project = buildProject()
+    if (!project) return
     const url = URL.createObjectURL(new Blob([JSON.stringify(project)], { type: 'application/json' }))
     const anchor = document.createElement('a')
     anchor.href = url
@@ -337,17 +428,18 @@ export default function App() {
     setMessage('项目已保存，可稍后继续编辑')
   }
 
-  const openProject = async (event) => {
-    const file = event.target.files?.[0]
-    if (!file) return
+  const openProject = async (event, saved) => {
+    const file = event?.target.files?.[0]
+    if (!file && !saved) return
     setBusy(true)
     try {
-      const project = JSON.parse(await file.text())
+      const project = saved || JSON.parse(await file.text())
       if (![1, 2].includes(project.version) || !project.editor) throw new Error('Unsupported project')
       const settings = project.settings || {}
       const restoredBackground = project.background?.data ? await loadImage(project.background.data) : null
       let restoredPdf = null
       if (project.pdf?.data) {
+        if (!/^data:[^,]*;base64,/i.test(project.pdf.data)) throw new Error('PDF 数据无效')
         const response = await fetch(project.pdf.data)
         restoredPdf = await loadPdfDocument(await response.arrayBuffer())
         if (!Number.isInteger(project.pdf.currentPage) || project.pdf.currentPage < 1 || project.pdf.currentPage > restoredPdf.numPages) throw new Error('PDF 页码无效')
@@ -358,7 +450,10 @@ export default function App() {
         gapSize: settings.gapSize ?? 1,
       })
       if (!imported) throw new Error('项目缺少线稿或填充数据')
-      setDocumentName(project.documentName || file.name.replace(/\.weicolor$/i, ''))
+      setDocumentName(project.documentName || file?.name || '草稿')
+      setDraft(null)
+      setSheet(settings.sheet || {})
+      setRecent(Array.isArray(settings.recent) ? settings.recent.slice(0,5).filter(c => /^#[a-f0-9]{6}$/i.test(c)) : [])
       setAutoFit(true)
       pageProjectsRef.current = restoredPdf ? (project.pdf.pages || {}) : {}
       pdfDataRef.current = restoredPdf ? project.pdf.data : null
@@ -387,7 +482,7 @@ export default function App() {
       setBusy(false)
       setMessage('项目文件无法打开，请确认是 .weicolor 文件')
     }
-    event.target.value = ''
+    if (event) event.target.value = ''
   }
 
   const currentHistoryIndex = historyEntries.findIndex((entry) => entry.id === currentHistoryId)
@@ -500,7 +595,7 @@ export default function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${focusMode ? 'focus-mode' : ''}`}>
       <header className="topbar">
         <div className="brand">
           {editingBrand ? <input className="brand-input" aria-label="自定义左上角名称" maxLength={24} autoFocus value={brandDraft} onChange={event => setBrandDraft(event.target.value)} onBlur={saveBrandName} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.stopPropagation(); setEditingBrand(false) } }} /> :
@@ -508,6 +603,7 @@ export default function App() {
         </div>
         <div className="document-title"><FileText size={18} strokeWidth={1.7} /><span>{documentName}</span></div>
         <div className="top-actions">
+          <button type="button" className="button secondary" title="图纸与导出设置" aria-label="图纸与导出设置" onClick={() => setSettingsPanel('sheet')}><Settings2 size={16}/><span>出图</span></button>
           <button className="button secondary" aria-label="导入线稿" type="button" onClick={() => lineInputRef.current?.click()}><Upload size={17} />导入线稿</button>
           <button className="button secondary" aria-label="保存项目" type="button" onClick={saveProject}><Save size={17} /><span>保存</span></button>
           <button className="button primary" aria-label="导出作品" type="button" onClick={exportArtwork}><Download size={17} />导出作品</button>
@@ -530,7 +626,7 @@ export default function App() {
               <button className={`tool-button hatch-shortcut ${tool === 'bucket' && activeMaterial.type === 'hatch' ? 'active' : ''}`} type="button" aria-label="45°剖面线" aria-pressed={tool === 'bucket' && activeMaterial.type === 'hatch'} onClick={() => chooseMaterial({ ...activeMaterial, type: 'hatch', name: '45°剖面线', angle: 0, transform: [1, 0, 0, 1, 0, 0], inkColor: '#333333' })}><span className="hatch-symbol" /><span>剖面线</span></button>
               <button className={`tool-button ${routeToolActive ? 'active' : ''}`} type="button" aria-label="绘制动线" aria-pressed={routeToolActive} disabled={busy || !source} onClick={() => { setTool(routeToolActive ? 'bucket' : 'route'); setCropRequest(null); setOpenPopover(null) }}><Route size={19} strokeWidth={1.7} /><span>动线</span></button>
             </div>
-            <FillColorPresets color={activeMaterial.color} onChange={chooseFillColor} open={openPopover === 'palette'} onOpenChange={open => setOpenPopover(open ? 'palette' : null)} />
+            <FillColorPresets recent={recent} onApply={changePalette} color={activeMaterial.color} onChange={chooseFillColor} open={openPopover === 'palette'} onOpenChange={open => setOpenPopover(open ? 'palette' : null)} />
             <div className="quick-shadow-controls">
               <label title="新填色自动使用长投影"><input type="checkbox" aria-label="填色自动加阴影" checked={autoShadow} onChange={event => setAutoShadow(event.target.checked)} /><span>自动阴影</span></label>
               <WorkbenchPopover label="阴影选项" open={openPopover === 'shadow'} onToggle={() => setOpenPopover(value => value === 'shadow' ? null : 'shadow')} onClose={() => setOpenPopover(null)} triggerClass="shadow-options-trigger" panelClass="workbench-shadow" trigger={<><SlidersHorizontal size={15} /><span>选项</span></>}>
@@ -539,6 +635,9 @@ export default function App() {
                   <button type="button" aria-label="同色阴影" aria-pressed={colorShadowOn} onClick={toggleColorShadow}>{colorShadowOn ? <Eye size={15} /> : <EyeOff size={15} />}同色阴影{colorShadowOn ? '开' : '关'}</button>
                   <button type="button" aria-label="全部添加阴影" disabled={busy || !fillLayers.length} onClick={() => editorRef.current?.setColorShadows(null, { ...DEFAULT_FILL_SHADOW })}>全部加阴影</button>
                 </div>
+                <button className="full-button" type="button" onClick={() => editorRef.current.changeLayers(
+                  layer => layer.shadow && { shadow: { ...layer.shadow, angle: panelShadow?.angle ?? 33 } }, '统一投影方向'
+                )}>统一投影方向 · {panelShadow?.angle ?? 33}°</button>
                 <MaterialInteraction onStart={mode => editorRef.current?.beginMaterialInteraction(mode)} onEnd={() => editorRef.current?.endMaterialInteraction()}>
                   <label className="quick-shadow-scope">阴影范围<select aria-label="阴影调整范围" value={effectiveShadowScope} onChange={event => setShadowScope(event.target.value)}>
                     <option value="color">所有同色区域</option><option value="region" disabled={!selectedMaterial}>当前区域 / 材质</option>
@@ -551,6 +650,11 @@ export default function App() {
         </aside>
 
         <section className="preview-pane" aria-label="画布预览区">
+          {draft && <div className="draft-bar">
+            <span>上次草稿 · {draft.documentName}</span>
+            <button type="button" disabled={busy} onClick={() => openProject(null, draft)}>恢复草稿</button>
+            <button type="button" onClick={() => setDraft(null)}>继续当前</button>
+          </div>}
           <div className="canvas-floating-controls">
             <div className="canvas-history-controls" aria-label="历史操作">
               <button type="button" onClick={undo} disabled={!canUndo} aria-label="撤销"><Undo2 size={17} /></button>
@@ -558,6 +662,7 @@ export default function App() {
               <button type="button" onClick={() => setSettingsPanel('history')} aria-label="历史记录"><HistoryIcon size={16} /></button>
             </div>
             <div className="canvas-view-controls">
+              <button type="button" className="canvas-fit-control" aria-pressed={focusMode} title="专注模式 · Tab" onClick={() => setFocusMode(!focusMode)}>{focusMode ? '退出专注' : '专注'}</button>
               <button className="canvas-fit-control fit-view" type="button" onClick={() => setAutoFit(true)} aria-label="完整显示画布" title="完整显示画布"><Maximize size={15} /><span>适合窗口</span></button>
               <button className="canvas-center-control" type="button" onClick={centerCanvas} aria-label="一键居中并放大到200%" title="居中并放大到 200%"><LocateFixed size={16} /><span>居中</span></button>
               <button className="canvas-fit-control" type="button" disabled={busy || !source} onClick={() => rotateCanvas(false)} aria-label="向左旋转90度" title="向左旋转 90°"><RotateCcw size={16} /></button>
@@ -572,16 +677,23 @@ export default function App() {
           </div>
           {routeToolActive && <div className="route-controls" role="group" aria-label="动线图层">
             <strong>动线图层</strong>
-            <span>{movingRoute ? '拖动要移动的动线' : '依次点击起点、终点'}</span>
+            {!movingRoute && <button type="button" aria-pressed={multiRoute} onClick={() => setMultiRoute(!multiRoute)}>连续折线</button>}
+            {!movingRoute && multiRoute && <button type="button" onClick={() => editorRef.current.stopChain()}>完成</button>}
+            {movingRoute && <button type="button" aria-pressed={editNodes} onClick={() => setEditNodes(!editNodes)}>调整节点</button>}
             {!movingRoute && <button type="button" aria-pressed={snapRoute} onClick={() => setSnapRoute(current => !current)}>横平竖直</button>}
             {routeLayer.routes.length > 0 && <button type="button" aria-pressed={movingRoute} disabled={!routeLayer.visible && !movingRoute} onClick={() => setTool(movingRoute ? 'route' : 'route-move')}>{movingRoute ? '返回绘制' : '移动动线'}</button>}
             {selectedRoute && <>
               <select aria-label="选择动线" value={selectedRouteIndex} onChange={event => setRouteIndex(Number(event.target.value))}>
                 {routeLayer.routes.map((_, index) => <option key={index} value={index}>动线 {index + 1}</option>)}
               </select>
+              {!selectedRoute.via?.length && <>
               <button type="button" onClick={() => editorRef.current?.editRoute(selectedRouteIndex, 0)} aria-pressed={selectedRoute.bend === 0}>直线</button>
               <button type="button" onClick={() => editorRef.current?.editRoute(selectedRouteIndex, 0.55)} aria-pressed={selectedRoute.bend !== 0}>弧线</button>
               <button type="button" disabled={selectedRoute.bend === 0} onClick={() => editorRef.current?.editRoute(selectedRouteIndex, -selectedRoute.bend)}>反转弧向</button>
+              </>}
+              <WorkbenchPopover label="动线样式" trigger="样式" open={openPopover === 'route'} onToggle={() => setOpenPopover(openPopover === 'route' ? null : 'route')} onClose={() => setOpenPopover(null)} panelClass="route-panel">
+                <RouteStyle route={selectedRoute} index={selectedRouteIndex} editor={editorRef} />
+              </WorkbenchPopover>
               <button type="button" onClick={() => editorRef.current?.toggleRoutes()}>{routeLayer.visible ? '隐藏图层' : '显示图层'}</button>
               <button type="button" aria-label="删除当前动线" onClick={() => editorRef.current?.editRoute(selectedRouteIndex, null)}><Trash2 size={14} /></button>
             </>}
@@ -592,6 +704,10 @@ export default function App() {
             {source ? (
               <EditorCanvas
               ref={editorRef}
+              multiRoute={multiRoute}
+              editNodes={editNodes}
+              selectedRouteIndex={selectedRouteIndex}
+              onPaint={color => setRecent(previous => [color, ...previous.filter(item => item !== color)].slice(0, 5))}
               source={source}
               tool={tool}
               onRouteSelect={setRouteIndex}
@@ -643,6 +759,22 @@ export default function App() {
           <MaterialInteraction onStart={mode => editorRef.current?.beginMaterialInteraction(mode)} onEnd={() => editorRef.current?.endMaterialInteraction()}>
           {inspectorTab === 'properties' ? <>
             <h2 className="sidebar-fill-title">填充颜色</h2>
+            {colors.includes(quickColor) && <label className="replace-color">替换全部同色 · {quickColor}
+              <input type="color" aria-label="替换全部同色" value={quickColor}
+                onFocus={() => {
+                  replaceTargets.current = new Set(sameColorLayers.map(layer => layer.id))
+                  editorRef.current.beginMaterialInteraction('focus')
+                }}
+                onBlur={() => {
+                  replaceTargets.current = null
+                  editorRef.current?.endMaterialInteraction()
+                }}
+                onChange={event => {
+                const color = event.target.value.toUpperCase()
+                editorRef.current.changeLayers((layer, id) => (replaceTargets.current?.has(id) ?? (layer.color === quickColor)) && { color }, '替换同色')
+                if (activeMaterial.color === quickColor) setActiveMaterial(current => ({ ...current, color }))
+              }} />
+            </label>}
             <MaterialProperties material={shownMaterial} selection={selectedMaterial ? selection : null} scope={scope} onScopeChange={setScope} onChange={editSelectedMaterial}
               onRemoveTexture={() => editSelectedMaterial({ type: 'solid', name: '纯色' })}
               onUse={() => chooseMaterial({ ...shownMaterial, visible: true, opacity: 100 })}
@@ -657,7 +789,35 @@ export default function App() {
       </div>
 
 
-      {settingsPanel === 'recognition' ? <div className="settings-backdrop" onClick={() => setSettingsPanel(null)}>
+      {batch > 0 && <div hidden>
+        <EditorCanvas ref={batchRef} zoom={100} lineColor={lineColor} lineOpacity={lineOpacity} linePosition={linePosition}
+          background={background} backgroundOpacity={backgroundOpacity} sensitivity={sensitivity} gapSize={gapSize}
+          onBusy={noop} onCanvasSize={noop} onRoutesChange={noop} onLayersChange={noop} onRegions={noop} onHistoryChange={noop} onMessage={noop} />
+      </div>}
+      {settingsPanel === 'sheet' ? <div className="settings-backdrop" onClick={() => !batch && setSettingsPanel(null)}>
+        <section className="settings-dialog" role="dialog" aria-modal="true" aria-label="图纸与导出设置" onClick={event => event.stopPropagation()}>
+          <div className="panel-title"><strong>图纸与导出</strong><button disabled={!!batch} type="button" aria-label="关闭出图" onClick={() => setSettingsPanel(null)}><X size={16}/></button></div>
+          <fieldset className="sheet-options" disabled={busy || !!batch}>
+            <label>图像尺寸<select value={exportScale} onChange={e => setExportScale(Number(e.target.value))}>
+              <option value="1">原始尺寸</option><option value="2">放大 2 倍</option>
+              {[2048,4096,8192].map(size => <option key={size} value={size}>{size/1024}K · 长边 {size} px</option>)}
+            </select></label>
+            <label>透明背景<input type="checkbox" checked={exportTransparent} onChange={e => setExportTransparent(e.target.checked)} /></label>
+            <label>图名<input value={sheet.title || ''} maxLength={60} placeholder="选填" onChange={e => setSheet({ ...sheet, title: e.target.value })} /></label>
+            <label>比例尺标注<input value={sheet.scale || ''} maxLength={24} placeholder="如 1:100（按图纸填写）" onChange={e => setSheet({ ...sheet, scale: e.target.value })} /></label>
+            <label>指北针<input type="checkbox" checked={!!sheet.north} onChange={e => setSheet({ ...sheet, north: e.target.checked })}/></label>
+            {sheet.north && <label>北向顺时针角度<input type="number" value={sheet.angle ?? 0} onChange={e => setSheet({ ...sheet, angle: e.target.value })}/></label>}
+            <label>填色图例<input type="checkbox" checked={!!sheet.legend} onChange={e => setSheet({ ...sheet, legend: e.target.checked })}/></label>
+            {sheet.legend && colors.map(color => <label key={color}><span style={{ background: color }} className="layer-swatch" />
+              <input aria-label={`图例 ${color}`} value={sheet.labels?.[color] || ''} placeholder={color} maxLength={20} onChange={e => setSheet({ ...sheet, labels: { ...sheet.labels, [color]: e.target.value } })} />
+            </label>)}
+            <small>尺寸按图面长边计算，图签另附在下方。透明导出会忽略底色和背景图，保留白色图签。</small>
+            <button className="full-button" type="button" onClick={() => { exportArtwork(); setSettingsPanel(null) }}>导出当前页 PNG</button>
+            {pageCount > 1 && <button type="button" className="full-button" onClick={exportAll}>导出全部 {pageCount} 页 ZIP</button>}
+          </fieldset>
+          {batch > 0 && <p role="status">正在导出第 {batch} / {pageCount} 页</p>}
+        </section>
+      </div> : settingsPanel === 'recognition' ? <div className="settings-backdrop" onClick={() => setSettingsPanel(null)}>
         <section className="settings-dialog" role="dialog" aria-modal="true" aria-label="区域识别" onClick={event => event.stopPropagation()}>
           <div className="panel-title"><div><strong>区域识别</strong><small>调整线稿的围合识别</small></div><button type="button" aria-label="关闭区域识别" onClick={() => setSettingsPanel(null)}><X size={18} /></button></div>
           <div className="recognition-panel">
@@ -722,7 +882,7 @@ export default function App() {
             <div className="export-scale-options">
               {[1, 2].map((scale) => <button key={scale} type="button" className={exportScale === scale ? 'active' : ''} onClick={() => setExportScale(scale)}>{scale}×<small>{scale === 1 ? '原始尺寸' : '高清放大'}</small></button>)}
             </div>
-            <label className="toggle-row"><span><strong>透明背景</strong><small>不输出白色底板</small></span><input type="checkbox" checked={exportTransparent} onChange={(event) => setExportTransparent(event.target.checked)} /></label>
+            <label className="toggle-row"><span><strong>透明背景</strong><small>不输出底色和背景图</small></span><input type="checkbox" checked={exportTransparent} onChange={(event) => setExportTransparent(event.target.checked)} /></label>
             <button className="full-button" type="button" onClick={exportArtwork}><Download size={15} />按当前设置导出</button>
           </InspectorSection>
           <InspectorSection title="识别区域" defaultOpen={false}>
@@ -747,6 +907,10 @@ export default function App() {
           <ScanLine size={16} /><span>{regionCount} 个区域</span>
           <span className="active-tool-status">{busy ? '处理中…' : routeToolActive ? (movingRoute ? '移动动线' : '绘制动线') : tool === 'crop' ? '裁剪' : tool === 'select' ? '选择区域' : activeMaterial.name}</span>
         </div>
+        {pageCount <= 1 && <span className="gesture-hint">
+          {routeToolActive ? (movingRoute ? '拖动整条动线，开启「调整节点」可单独移动拐点' : multiRoute ? '依次点击添加拐点，点「完成」结束绘制' : '点击起点和终点，或开启「连续折线」')
+            : tool === 'bucket' ? '拖动连续填色　·　⌥ / Alt 点击清除　·　空格拖动画布　·　Tab 专注' : '空格拖动画布　·　滚轮缩放　·　双击空白适应窗口'}
+        </span>}
         {pdfDocument && pageCount > 1 && (
           <div className="pdf-page-controls" aria-label="PDF 分页">
             <button type="button" aria-label="上一页" disabled={busy || page <= 1} onClick={() => changePage(page - 1)}><ChevronLeft size={16} /></button>

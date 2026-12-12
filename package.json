@@ -12,11 +12,12 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "fflate": "^0.8.4",
+    "idb-keyval": "^6.3.0",
     "lucide-react": "latest",
     "pdfjs-dist": "latest",
     "react": "latest",
     "react-dom": "latest",
     "vite": "latest"
-  },
-  "devDependencies": {}
+  }
 }
